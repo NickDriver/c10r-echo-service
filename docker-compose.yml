@@ -1,0 +1,18 @@
+services:
+  echo-service:
+    build: .
+    image: echo-service:local
+    container_name: echo-service
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      C10R_API_BASE_URL: ${C10R_API_BASE_URL}
+      C10R_WORKER_TOKEN: ${C10R_WORKER_TOKEN}
+      WORKER_ID: ${WORKER_ID:-echo-service-local}
+      HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-30}
+      MAX_WAIT_SECONDS: ${MAX_WAIT_SECONDS:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # host.docker.internal maps to the host on Docker Desktop (macOS/Windows)
+    # and on Linux requires --add-host (already present below).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

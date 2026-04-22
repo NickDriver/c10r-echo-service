@@ -7,22 +7,18 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 worker
 
-# Dependency layer — cached until requirements.txt changes
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY --chown=worker:worker worker.py health.py ./
+COPY --chown=worker:worker server.py ./
 
 USER worker
 
-ENV PYTHONUNBUFFERED=1 \
-    LOG_LEVEL=INFO \
-    HEALTH_FILE=/tmp/echo-service.alive
+ENV PYTHONUNBUFFERED=1
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-    CMD python3 /app/health.py || exit 1
+EXPOSE 3100
 
-STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:3100/health', timeout=3).status == 200 else 1)" || exit 1
 
-ENTRYPOINT ["python3"]
-CMD ["worker.py"]
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "3100"]

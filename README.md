@@ -1,118 +1,69 @@
 # echo-service
 
-Pilot microservice for the c10r Microservice Registry. Implements the
-Developer Protocol v2.0 end-to-end: registration, worker token auth,
-long-poll `next-job`, `complete`/`fail`, heartbeat, graceful `/stopping`
-+ `/stopped` on SIGTERM.
+Reference microservice for the [c10r Microservice Registry v2](https://github.com/kompotai/kompot.ai) protocol. Use it to verify the registry locally, or copy it as a starting template when you build a real service.
 
-**Single jobType: `echo`** — the handler returns the input `data` verbatim
-as the result. No external dependencies, no side effects. Purpose is to
-validate the registry and protocol before real services are onboarded.
+This is **not** production infrastructure. It exists to prove the `/health` + HTTP-call loop end to end and to give new developers something runnable to look at.
 
----
+## What it does
 
-## Register
+- `GET /health` — returns `{"status": "ok", ...}` while the process is up
+- `POST /echo` — returns the input text verbatim
+- Optional bearer-token auth controlled by `MS_ECHO_TOKEN`
 
-1. Sign in to c10r as `super_admin`.
-2. Open `/manage/microservices/new`.
-3. Fill in:
-   - **Display name:** `Echo Service`
-   - **Slug:** `echo-service` (queue becomes `ms-echo-service-v1`)
-   - **Hosted by:** `c10r`
-   - **Job types (JSON):**
-     ```json
-     [
-       {
-         "name": "echo",
-         "description": "Return input data verbatim",
-         "concurrency": 1,
-         "maxAttempts": 3
-       }
-     ]
-     ```
-4. Submit → **copy the worker token** (shown once).
+Stack: FastAPI + Uvicorn. ~40 lines of Python. The choice of stack is deliberate — a real microservice can be written in any language; the registry contract is pure HTTP + JSON.
 
----
-
-## Run locally with Docker
+## Run locally
 
 ```bash
-cp .env.example .env
-# Edit .env — paste C10R_API_BASE_URL (includes serviceId) and C10R_WORKER_TOKEN
-
+# Without auth (permissive — local dev only)
 docker compose up --build
+
+# With bearer-token auth (must match MS_ECHO_TOKEN on the c10r app side too)
+MS_ECHO_TOKEN=dev-token docker compose up --build
 ```
 
-The container connects to `host.docker.internal:3000` (the c10r dev
-server running on the host) and starts long-polling for jobs.
+Listens on `http://localhost:3100`.
 
-Tail the logs:
+## Smoke test
 
 ```bash
-docker compose logs -f echo-service
+curl http://localhost:3100/health
+# {"status":"ok","message":"echo-service alive","hostname":"..."}
+
+curl -X POST http://localhost:3100/echo \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer dev-token' \
+  -d '{"text":"hello"}'
+# {"ok":true,"data":{"echoed":"hello"}}
 ```
 
-Each log line is a JSON object: `worker_starting`, `job_received`,
-`job_completed`, `heartbeat_failed`, `shutdown_start`, etc.
+## How the c10r app knows about this service
 
----
+Registration is source-controlled, not a form. In the main c10r repo, `config/microservices/services.ts` has an entry:
 
-## Test a job
+```typescript
+{
+  slug: 'echo-service',
+  name: 'Echo Service',
+  baseUrl: process.env.ECHO_SERVICE_URL ?? 'http://localhost:3100',
+  tokenEnvVar: 'MS_ECHO_TOKEN',
+  http: { endpoints: [{ name: 'echo', method: 'POST', path: '/echo' }] },
+  health: { /* thresholds */ },
+},
+```
 
-From the c10r app (bash):
+The full developer protocol — field reference, HTTP contract, `getMicroserviceClient()` usage, local-dev flow — lives at [`config/microservices/README.md`](https://github.com/kompotai/kompot.ai/blob/master/config/microservices/README.md) in the main c10r repo.
+
+## End-to-end loop on one machine
+
+1. Start this service: `MS_ECHO_TOKEN=dev-token docker compose up --build`
+2. In the c10r app (main repo), set `MS_ECHO_TOKEN=dev-token` in your `.env`/Doppler
+3. `npm run dev` in the c10r app
+4. Log in as a super-admin and open `http://localhost:3000/manage/microservices`
+5. Status pill transitions from `unknown` → `running` within 10 s (the demo config polls fast)
+
+## Stopping
 
 ```bash
-curl -s -X POST http://localhost:3000/api/ws/bodyandsons/microservices/<serviceId>/jobs \
-  -H "Content-Type: application/json" \
-  -H "Cookie: <your super_admin session cookie>" \
-  -d '{"jobType":"echo","data":{"hello":"world"}}'
+docker compose down
 ```
-
-Then open `/manage/microservices/<serviceId>` → **Jobs** tab. The job
-should move `waiting` → `active` → `completed` within a second. The
-result row shows:
-
-```json
-{ "success": true, "echoed": { "hello": "world" }, "workerId": "...", "processedAt": "..." }
-```
-
----
-
-## Shutdown behavior
-
-`docker compose stop` sends SIGTERM → worker posts `/stopping` → waits
-up to 25s for any in-flight job → posts `/stopped` → exits 0.
-
-`docker compose kill` sends SIGKILL (no shutdown). The registry's
-staleness checker marks the service `degraded` after ~90s of missed
-heartbeats and `down` after ~300s.
-
----
-
-## Environment
-
-| Var | Required | Default | Notes |
-|---|---|---|---|
-| `C10R_API_BASE_URL` | yes | — | Full URL including `/api/workers/<serviceId>` |
-| `C10R_WORKER_TOKEN` | yes | — | `wtk_live_...` issued at registration |
-| `WORKER_ID` | no | `hostname-pid` | Identifies this worker instance |
-| `HEARTBEAT_SECONDS` | no | `30` | Heartbeat cadence |
-| `MAX_WAIT_SECONDS` | no | `30` | Long-poll window on `/next-job` |
-| `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
-| `HEALTH_FILE` | no | `/tmp/echo-service.alive` | File touched each loop; checked by `health.py` |
-
----
-
-## Files
-
-- `worker.py` — protocol-compliant worker (~180 lines)
-- `health.py` — HEALTHCHECK script: exits 0 if heartbeat file < 90s old
-- `Dockerfile` — python:3.11-slim, non-root user, STOPSIGNAL SIGTERM
-- `docker-compose.yml` — local-dev compose with `host.docker.internal`
-- `requirements.txt` — `httpx` only
-
----
-
-## Protocol reference
-
-Full spec: `~/work/kompot_plans/micro_regisrter_plans/microservice-developer-protocol.md`

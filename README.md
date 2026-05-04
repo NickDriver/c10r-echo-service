@@ -6,8 +6,9 @@ This is **not** production infrastructure. It exists to prove the `/health` + HT
 
 ## What it does
 
-- `GET /health` — returns `{"status": "ok", ...}` while the process is up
+- `GET /health` — returns `{"status": "ok", "message", "details"}` while the process is up
 - `POST /echo` — returns the input text verbatim
+- `GET /logs` — returns the in-memory ring buffer of recent log entries (protocol §3.4)
 - Optional bearer-token auth controlled by `MS_ECHO_TOKEN`
 
 Stack: FastAPI + Uvicorn. ~40 lines of Python. The choice of stack is deliberate — a real microservice can be written in any language; the registry contract is pure HTTP + JSON.
@@ -35,7 +36,37 @@ curl -X POST http://localhost:3100/echo \
   -H 'Authorization: Bearer dev-token' \
   -d '{"text":"hello"}'
 # {"ok":true,"data":{"echoed":"hello"}}
+
+curl 'http://localhost:3100/logs?level=info&limit=5'
+# {"entries":[{"ts":"...","level":"info","message":"echoed 5 chars",...}], "nextCursor":null}
 ```
+
+## /logs endpoint
+
+Implements the protocol §3.4 contract.
+
+| Query param | Type | Notes |
+|---|---|---|
+| `since` | ISO-8601 | Exclusive lower bound. Pass last seen timestamp to poll for newer entries. |
+| `until` | ISO-8601 | Exclusive upper bound. **Pass `nextCursor` here for "Load older" pagination.** |
+| `limit` | int 1–1000 | Default 100. |
+| `level` | `debug` \| `info` \| `warn` \| `error` | Minimum level (priority filter). |
+| `q` | string | Case-insensitive substring match on message. |
+
+Response:
+
+```json
+{
+  "entries": [
+    {"ts": "2026-05-04T12:34:56.789Z", "level": "info", "message": "...", "source": "echo", "fields": {...}}
+  ],
+  "nextCursor": "2026-05-04T12:30:00.000Z"
+}
+```
+
+`nextCursor` is the timestamp of the oldest entry in the page when there *might* be more older entries (i.e., `len(entries) == limit`). It's `null` when the page wasn't filled, indicating no more results.
+
+The buffer is a `deque` capped at `ECHO_LOG_BUFFER_MAX` entries (default 10000). Entries are emitted on startup, on every `/echo` (info), and on every `/health` poll (debug — filterable).
 
 ## How the c10r app knows about this service
 

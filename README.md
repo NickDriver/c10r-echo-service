@@ -8,7 +8,8 @@ This is **not** production infrastructure. It exists to prove the `/health` + HT
 
 - `GET /health` — returns `{"status": "ok", "message", "details"}` while the process is up
 - `POST /echo` — returns the input text verbatim
-- `GET /logs` — returns the in-memory ring buffer of recent log entries (protocol §3.4)
+- `GET /logs` — returns the in-memory ring buffer of recent log entries (protocol §3.4 — pull)
+- **Optional Redis Streams push** (protocol §3.5) — when `REDIS_URL` is set, every log entry is also `XADD`ed to `ms:logs:echo-service` so the c10r consumer can ingest it for live-tail in admin UI
 - Optional bearer-token auth controlled by `MS_ECHO_TOKEN`
 
 Stack: FastAPI + Uvicorn. ~40 lines of Python. The choice of stack is deliberate — a real microservice can be written in any language; the registry contract is pure HTTP + JSON.
@@ -67,6 +68,20 @@ Response:
 `nextCursor` is the timestamp of the oldest entry in the page when there *might* be more older entries (i.e., `len(entries) == limit`). It's `null` when the page wasn't filled, indicating no more results.
 
 The buffer is a `deque` capped at `ECHO_LOG_BUFFER_MAX` entries (default 10000). Entries are emitted on startup, on every `/echo` (info), and on every `/health` poll (debug — filterable).
+
+## Optional: Redis Streams push (protocol §3.5)
+
+When `REDIS_URL` is set, every log entry is also written to a Redis stream so the c10r consumer can drain it into its own capped Mongo collection and live-tail to admin UI without polling.
+
+| Env var | Default | Notes |
+|---|---|---|
+| `REDIS_URL` | unset | Set to e.g. `redis://host.docker.internal:6379` to enable push. Local-only path skipped silently when unset. |
+| `ECHO_LOG_PUSH_STREAM` | `ms:logs:echo-service` | Must match the `logs.push.stream` declared in the c10r catalog entry. |
+| `ECHO_LOG_PUSH_MAXLEN` | `10000` | Approximate trim; oldest entries fall off when the stream is full. |
+
+Compose maps `host.docker.internal:host-gateway` so the container can reach the host's Redis on Mac/Windows; on Linux it's also added to `extra_hosts`. Adjust `REDIS_URL` if your Redis lives elsewhere (e.g. inside another container on a shared network).
+
+The pull endpoint (`/logs`) keeps working independently — push is additive. If Redis is unreachable, `XADD` failures are logged once and silently dropped; the in-memory ring buffer is unaffected.
 
 ## How the c10r app knows about this service
 

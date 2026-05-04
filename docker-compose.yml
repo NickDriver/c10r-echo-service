@@ -8,3 +8,11 @@ services:
       - "3100:3100"
     environment:
       MS_ECHO_TOKEN: ${MS_ECHO_TOKEN:-}
+      # Optional: enable Phase C log push by pointing at c10r's Redis.
+      # Default reaches the host's Redis from inside Docker (Mac/Win); on
+      # Linux you may need network_mode: host or to use a real hostname.
+      REDIS_URL: ${REDIS_URL:-redis://host.docker.internal:6379}
+    extra_hosts:
+      # Some Docker setups (older Linux) don't resolve host.docker.internal
+      # automatically — this maps it to the host gateway.
+      - "host.docker.internal:host-gateway"

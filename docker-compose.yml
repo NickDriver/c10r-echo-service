@@ -7,11 +7,14 @@ services:
     ports:
       - "3100:3100"
     environment:
+      # Single bearer, both directions (c10r <-> echo-service).
       MS_ECHO_TOKEN: ${MS_ECHO_TOKEN:-}
-      # Optional: enable Phase C log push by pointing at c10r's Redis.
-      # Default reaches the host's Redis from inside Docker (Mac/Win); on
-      # Linux you may need network_mode: host or to use a real hostname.
-      REDIS_URL: ${REDIS_URL:-redis://host.docker.internal:6379}
+      # c10r app base URL — required for /ai-echo (AI gateway) and lifecycle
+      # notifications. Default reaches the host's c10r from inside Docker
+      # (Mac/Win); on Linux you may need a real hostname or network_mode: host.
+      C10R_BASE_URL: ${C10R_BASE_URL:-http://host.docker.internal:3000}
+      # Optional: enable §3.5 log push by pointing at c10r's Redis.
+      REDIS_URL: ${REDIS_URL:-}
     extra_hosts:
       # Some Docker setups (older Linux) don't resolve host.docker.internal
       # automatically — this maps it to the host gateway.

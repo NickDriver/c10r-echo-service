@@ -18,7 +18,9 @@ ENV PYTHONUNBUFFERED=1
 
 EXPOSE 3100
 
+# /health is bearer-gated when MS_ECHO_TOKEN is set — the in-container probe
+# presents the same token so the healthcheck passes in both open and authed modes.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:3100/health', timeout=3).status == 200 else 1)" || exit 1
+    CMD python3 -c "import os,urllib.request,sys; t=os.getenv('MS_ECHO_TOKEN'); h={'Authorization': f'Bearer {t}'} if t else {}; r=urllib.request.urlopen(urllib.request.Request('http://localhost:3100/health', headers=h), timeout=3); sys.exit(0 if r.status == 200 else 1)" || exit 1
 
 CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "3100"]

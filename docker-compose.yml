@@ -2,18 +2,24 @@ services:
   echo-service:
     build: .
     image: echo-service:local
-    container_name: echo-service
+    # Per-instance knobs — override via env / --env-file to run several copies
+    # (echo1, echo2, …) side by side. Each instance = its own slug + token +
+    # host port + container name, registered as a separate Provider in c10r.
+    container_name: ${ECHO_NAME:-echo-service}
     restart: unless-stopped
     ports:
-      - "3100:3100"
+      # Host port varies per instance; the in-container port is always 3100.
+      - "${ECHO_PORT:-3100}:3100"
     environment:
-      # Single bearer, both directions (c10r <-> echo-service).
+      # Slug this instance reports in /capabilities + uses for its lifecycle URL
+      # and log stream. MUST match the Provider slug registered in c10r.
+      ECHO_SLUG: ${ECHO_SLUG:-echo-service}
+      # Single bearer, both directions. Give each instance its OWN token so c10r
+      # can tell them apart on MS->c10r calls (AI gateway / lifecycle).
       MS_ECHO_TOKEN: ${MS_ECHO_TOKEN:-}
-      # c10r app base URL — required for /ai-echo (AI gateway) and lifecycle
-      # notifications. Default reaches the host's c10r from inside Docker
-      # (Mac/Win); on Linux you may need a real hostname or network_mode: host.
+      # c10r app base URL — required for /ai-echo (AI gateway) and lifecycle.
       C10R_BASE_URL: ${C10R_BASE_URL:-http://host.docker.internal:3000}
-      # Optional: enable §3.5 log push by pointing at c10r's Redis.
+      # Optional: enable §3.5 log push. Stream key defaults to ms:logs:<slug>.
       REDIS_URL: ${REDIS_URL:-}
     extra_hosts:
       # Some Docker setups (older Linux) don't resolve host.docker.internal

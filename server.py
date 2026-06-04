@@ -107,7 +107,7 @@ def _get_redis() -> Any:
             _redis_client = redis_lib.from_url(REDIS_URL, decode_responses=True)
             _redis_client.ping()
         except Exception as exc:
-            print(f"[echo-service] redis init failed: {exc}", flush=True)
+            print(f"[{SLUG}] redis init failed: {exc}", flush=True)
             _redis_client = None
     return _redis_client
 
@@ -137,7 +137,7 @@ def _push_to_stream(entry: LogEntry) -> None:
         client.xadd(PUSH_STREAM, payload, maxlen=PUSH_MAXLEN, approximate=True)
     except Exception as exc:
         if not _redis_failed_warned:
-            print(f"[echo-service] redis xadd failed (further failures suppressed): {exc}", flush=True)
+            print(f"[{SLUG}] redis xadd failed (further failures suppressed): {exc}", flush=True)
             _redis_failed_warned = True
 
 
@@ -175,11 +175,11 @@ async def _notify_lifecycle(event: str, reason: Optional[str] = None) -> None:
             resp = await client.post(url, json=payload, headers=_c10r_headers())
         if resp.status_code >= 400:
             print(
-                f"[echo-service] lifecycle '{event}' rejected: HTTP {resp.status_code} {resp.text}",
+                f"[{SLUG}] lifecycle '{event}' rejected: HTTP {resp.status_code} {resp.text}",
                 flush=True,
             )
     except Exception as exc:
-        print(f"[echo-service] lifecycle '{event}' notify failed (ignored): {exc}", flush=True)
+        print(f"[{SLUG}] lifecycle '{event}' notify failed (ignored): {exc}", flush=True)
 
 
 async def _call_ai_gateway(text: str, instruction: str) -> str:

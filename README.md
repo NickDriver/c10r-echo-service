@@ -89,10 +89,48 @@ Listens on `http://localhost:3100`. Config (all optional):
 |---|---|---|
 | `MS_ECHO_TOKEN` | unset (open) | Single bearer, both directions. Must equal the Provider's bearer Credential. |
 | `C10R_BASE_URL` | `http://host.docker.internal:3000` (compose) | c10r app base URL for `/ai-echo` + lifecycle. Empty → those degrade gracefully. |
-| `ECHO_SLUG` | `echo-service` | Must match the registered Provider slug (manifest slug + lifecycle URL). |
+| `ECHO_SLUG` | `echo-service` | Slug reported in `/capabilities` + used in the lifecycle URL, log stream, and AI task name. Must match the registered Provider slug. |
+| `ECHO_NAME` | `echo-service` | Docker container name (per instance). |
+| `ECHO_PORT` | `3100` | Host port to publish (in-container port is always 3100). |
 | `ECHO_AI_DEFAULT_MODEL` | `gpt-4o-mini` | Hint only — pre-fills the routing UI; the admin's chain picks the real model. |
 | `REDIS_URL` | unset | Set to enable §3.5 log push. Pull (`/logs`) works regardless. |
 | `ECHO_LOG_PUSH_STREAM` | `ms:logs:<slug>` | Redis stream key; match the Provider's `logs.push.stream`. |
+
+---
+
+## Running multiple instances (echo1, echo2, echo3)
+
+The service is slug-agnostic: `ECHO_SLUG` drives the `/capabilities` slug, the
+lifecycle URL, the `ms:logs:<slug>` stream, and the `<slug>:ai-echo` task name. So
+you can run several copies side by side, each registered as its **own** c10r
+Provider with a distinct slug + token + host port.
+
+Make one env file per instance (`.env.echo1`, `.env.echo2`, …):
+
+```bash
+# .env.echo1
+ECHO_SLUG=echo1
+ECHO_NAME=echo1
+ECHO_PORT=3101
+MS_ECHO_TOKEN=<unique-token-for-echo1>
+C10R_BASE_URL=http://host.docker.internal:3000
+```
+
+Then build once and start each under its own compose project (`-p`):
+
+```bash
+docker compose build
+docker compose --env-file .env.echo1 -p echo1 up -d   # http://localhost:3101
+docker compose --env-file .env.echo2 -p echo2 up -d   # http://localhost:3102
+docker compose --env-file .env.echo3 -p echo3 up -d   # http://localhost:3103
+docker compose -p echo1 down                          # tear one down
+```
+
+Register three Providers in c10r — `echo1` → `http://localhost:3101`, etc. — each
+with its instance's token as the bearer Credential. **Use a distinct token per
+instance**: c10r identifies the calling MS (for the AI gateway and lifecycle) by
+matching the bearer to a Provider's Credential, so a shared token would be
+ambiguous. Per-instance env files are gitignored (`.env.*`, except `.env.example`).
 
 ---
 

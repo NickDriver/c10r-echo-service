@@ -28,6 +28,7 @@ ring buffer is preserved either way so /logs (pull) still works.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -79,6 +80,30 @@ AI_TASKS: List[Dict[str, Any]] = [
         "defaultModel": AI_DEFAULT_MODEL,
     }
 ]
+
+# --- Service-routing roles this MS fulfils ----------------------------------
+# `provides` declares the c10r service-roles this instance can serve (kebab-case
+# role ids from c10r's config/service-roles.ts). c10r pulls this from
+# /capabilities and only routes a role to a provider whose manifest lists it.
+# Source-code constant, baked into the image — never read from a request.
+ECHO_PROVIDES: List[str] = [
+    r.strip() for r in os.getenv("ECHO_PROVIDES", "echo").split(",") if r.strip()
+]
+
+# --- Self-reported capacity (Option B: c10r tracks this into queue concurrency)
+# c10r reads details.capacity.maxConcurrent from /health and resizes the
+# `provider:<role>` BullMQ queue's GLOBAL concurrency to match — so the c10r-side
+# ceiling tracks this deployment's real capacity as it scales. This is the
+# aggregate budget for THIS deployment (the MS owns its replica count; c10r must
+# not infer it). Mutable at runtime via POST /test/capacity for tests/demos.
+_runtime_max_concurrent: int = int(os.getenv("ECHO_MAX_CONCURRENT", "4"))
+
+# Live in-flight accounting so a test can prove the queue's concurrency cap: the
+# worker only fires `globalConcurrency` simultaneous calls, so the peak observed
+# here can never exceed the cap c10r set from our reported capacity.
+_inflight: int = 0
+_peak_inflight: int = 0
+_inflight_lock = asyncio.Lock()
 
 # --- Logging / ring buffer --------------------------------------------------
 LOG_BUFFER_MAX = int(os.getenv("ECHO_LOG_BUFFER_MAX", "10000"))
@@ -271,6 +296,13 @@ def health(authorization: Optional[str] = Header(default=None)):
         "details": {
             "hostname": HOSTNAME,
             "version": SERVICE_VERSION,
+            "provides": ECHO_PROVIDES,
+            # c10r reads capacity.maxConcurrent and sizes the provider queue's
+            # global concurrency to it. inflight/observedPeakConcurrent are live
+            # telemetry so a test can confirm the cap is actually enforced.
+            "capacity": {"maxConcurrent": _runtime_max_concurrent},
+            "inflight": _inflight,
+            "observedPeakConcurrent": _peak_inflight,
             "aiGateway": "configured" if C10R_BASE_URL else "not-configured",
             "aiTasks": [t["id"] for t in AI_TASKS],
             "logBufferSize": len(log_buffer),
@@ -293,27 +325,81 @@ def capabilities(authorization: Optional[str] = Header(default=None)):
     return {
         "slug": SLUG,
         "version": SERVICE_VERSION,
+        "provides": ECHO_PROVIDES,
         "aiTasks": AI_TASKS,
     }
 
 
 class EchoIn(BaseModel):
     text: str
+    # Optional artificial hold (ms). Lets a test overlap many in-flight calls so
+    # the queue's concurrency cap becomes observable via observedPeakConcurrent.
+    delay_ms: Optional[int] = None
 
 
 @app.post("/echo")
-def echo(body: EchoIn, authorization: Optional[str] = Header(default=None)):
+async def echo(body: EchoIn, authorization: Optional[str] = Header(default=None)):
     check_auth(authorization)
+    global _inflight, _peak_inflight
     started = time.perf_counter()
-    response = {"ok": True, "data": {"echoed": body.text}}
+
+    # Enter: bump live in-flight + high-water mark under the lock.
+    async with _inflight_lock:
+        _inflight += 1
+        if _inflight > _peak_inflight:
+            _peak_inflight = _inflight
+    try:
+        if body.delay_ms and body.delay_ms > 0:
+            await asyncio.sleep(min(body.delay_ms, 60_000) / 1000)
+        response = {"ok": True, "data": {"echoed": body.text}}
+    finally:
+        async with _inflight_lock:
+            _inflight -= 1
+
     duration_ms = int((time.perf_counter() - started) * 1000)
     log(
         "info",
         f"echoed {len(body.text)} chars",
         source="echo",
-        fields={"chars": len(body.text), "duration_ms": duration_ms},
+        fields={"chars": len(body.text), "duration_ms": duration_ms, "peak": _peak_inflight},
     )
     return response
+
+
+# --- Test/demo helpers ------------------------------------------------------
+# These exist so e2e tests can (1) flip the self-reported capacity at runtime and
+# watch c10r re-track the queue's global concurrency without a container rebuild,
+# (2) reset the in-flight high-water mark between concurrency assertions, and
+# (3) read the observed peak to prove the queue's concurrency cap is enforced.
+# This is a reference service — a real MS would derive capacity from its own
+# deployment, not expose a setter. The `/test/*` hooks are INTENTIONALLY
+# unauthenticated so e2e tests can drive them without the bearer; never ship a
+# pattern like this on a real service.
+class CapacityIn(BaseModel):
+    maxConcurrent: int
+
+
+@app.post("/test/capacity")
+def set_capacity(body: CapacityIn):
+    global _runtime_max_concurrent
+    if body.maxConcurrent < 0:
+        raise HTTPException(status_code=422, detail="maxConcurrent must be >= 0")
+    _runtime_max_concurrent = body.maxConcurrent
+    log("info", f"capacity set to {body.maxConcurrent}", source="test")
+    return {"ok": True, "capacity": {"maxConcurrent": _runtime_max_concurrent}}
+
+
+@app.post("/test/reset-peak")
+def reset_peak():
+    global _peak_inflight
+    _peak_inflight = _inflight
+    return {"ok": True, "observedPeakConcurrent": _peak_inflight, "inflight": _inflight}
+
+
+@app.get("/test/peak")
+def get_peak():
+    return {"observedPeakConcurrent": _peak_inflight, "inflight": _inflight,
+            "capacity": {"maxConcurrent": _runtime_max_concurrent}}
 
 
 class AiEchoIn(BaseModel):
